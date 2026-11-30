@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Balancín BLE</title>
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#0b7f86">
+<link rel="icon" href="icon-192.png">
+<style>
+:root{--bg:#eef1f4;--card:#fff;--tx:#10161d;--mut:#5c6772;--ln:#d3d9e0;--tr:#0b7f86;--ok:#13803f;--bad:#c62828;--wn:#b45309;--bt:#e4e9ee;
+box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0e1319;--card:#171e27;--tx:#e8edf2;--mut:#93a0ad;--ln:#2a3440;--tr:#35d0c4;--ok:#4cd07d;--bad:#ff6b6b;--wn:#f5a524;--bt:#232d39}}
+:root[data-theme="dark"]{--bg:#0e1319;--card:#171e27;--tx:#e8edf2;--mut:#93a0ad;--ln:#2a3440;--tr:#35d0c4;--ok:#4cd07d;--bad:#ff6b6b;--wn:#f5a524;--bt:#232d39}
+*{box-sizing:border-box}html{scroll-padding-top:env(safe-area-inset-top,0px)}
+body{margin:0;background:var(--bg);color:var(--tx);font:16px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:640px;margin:0 auto;padding:12px;display:grid;gap:12px}
+.card{background:var(--card);border:1px solid var(--ln);border-radius:12px;padding:12px}
+.top{display:flex;align-items:center;justify-content:space-between;gap:8px}
+h1{font-size:1.15rem;margin:0}
+.badge{font-weight:700;padding:4px 10px;border-radius:999px;border:2px solid var(--mut);color:var(--mut);font-size:.9rem}
+.badge.ok{color:var(--ok);border-color:var(--ok)}.badge.bad{color:var(--bad);border-color:var(--bad)}.badge.wn{color:var(--wn);border-color:var(--wn)}
+button{font:inherit;font-weight:600;color:var(--tx);background:var(--bt);border:1px solid var(--ln);border-radius:10px;padding:12px 8px;min-height:48px;touch-action:manipulation}
+button:active{filter:brightness(.9)}button:focus-visible{outline:3px solid var(--tr);outline-offset:2px}
+button.main{background:var(--tr);color:#04201f;border-color:transparent}
+.g{display:grid;gap:8px}.g2{grid-template-columns:1fr 1fr}.g3{grid-template-columns:repeat(3,1fr)}.g4{grid-template-columns:repeat(4,1fr)}
+.arm{background:var(--ok);color:#fff;border-color:transparent}.dis{background:var(--bad);color:#fff;border-color:transparent}
+.lbl{color:var(--mut);font-size:.85rem;margin:0 0 6px}
+canvas{width:100%;height:220px;display:block;border-radius:8px;background:var(--bg)}
+.vals{display:grid;grid-template-columns:repeat(auto-fit,minmax(96px,1fr));gap:8px;margin-top:10px}
+.v{border:1px solid var(--ln);border-radius:8px;padding:6px 8px}.v b{display:block;font-size:1.25rem;font-variant-numeric:tabular-nums}.v span{color:var(--mut);font-size:.8rem}
+#log{height:110px;overflow:auto;font:.8rem/1.35 ui-monospace,Menlo,Consolas,monospace;color:var(--mut);white-space:pre-wrap}
+.note{font-size:.85rem;color:var(--mut)}
+</style></head><body><main>
+<section class="card top"><h1>Balancín</h1><span id="st" class="badge">Sin conexión</span></section>
+<section class="card g g2"><button id="con" class="main">Conectar</button><button id="tel">Telemetría: apagada</button></section>
+<section class="card"><p class="lbl">Ángulo (°) · escala ±30°</p><canvas id="cv"></canvas><div id="vals" class="vals"></div></section>
+<section class="card g">
+<div class="g g2"><button class="arm" data-c="A">Armar</button><button class="dis" data-c="D">Desarmar</button></div>
+<div class="g g2"><button data-c="S">Parar</button><button data-c="C">Continuar</button></div>
+<p class="lbl" style="margin:4px 0 0">Pantalla OLED</p>
+<div class="g g4"><button data-c="B">◀</button><button data-c="1">1</button><button data-c="2">2</button><button data-c="3">3</button></div>
+<div class="g g3"><button data-c="N">Siguiente ▶</button><button data-c="Z">Cero</button><button data-c="?">Ayuda</button></div>
+</section>
+<section class="card"><p class="lbl">Mensajes</p><div id="log" aria-live="polite"></div>
+<p class="note" id="note"></p></section>
+</main>
+<script>
+const NUS='6e400001-b5a3-f393-e0a9-e50e24dcca9e',RXU='6e400002-b5a3-f393-e0a9-e50e24dcca9e',TXU='6e400003-b5a3-f393-e0a9-e50e24dcca9e';
+const N=200,SC=30,NAMES={A:'Ángulo',E:'Error',ang:'Ángulo',err:'Error'};
+let dev,rx,buf='',data=[],vals={};const dec=new TextDecoder(),$=s=>document.querySelector(s);
+const cv=$('#cv'),cx=cv.getContext('2d');
+function log(t){const l=$('#log');l.textContent+=t+'\n';l.scrollTop=l.scrollHeight}
+function badge(t,c){const b=$('#st');b.textContent=t;b.className='badge '+(c||'')}
+function setTel(on){$('#tel').textContent='Telemetría: '+(on?'activa':'apagada')}
+async function connect(){
+ if(dev&&dev.gatt.connected){dev.gatt.disconnect();return}
+ if(!navigator.bluetooth){log('Este navegador no tiene Bluetooth web. Abre la página en Chrome para Android.');return}
+ try{
+  dev=await navigator.bluetooth.requestDevice({filters:[{namePrefix:'Balanc'},{services:[NUS]}],optionalServices:[NUS]});
+  dev.addEventListener('gattserverdisconnected',()=>{badge('Sin conexión');$('#con').textContent='Conectar';log('Desconectado')});
+  const s=await dev.gatt.connect(),svc=await s.getPrimaryService(NUS);
+  rx=await svc.getCharacteristic(RXU);const tx=await svc.getCharacteristic(TXU);
+  await tx.startNotifications();tx.addEventListener('characteristicvaluechanged',e=>{buf+=dec.decode(e.target.value);let i;while((i=buf.indexOf('\n'))>=0){line(buf.slice(0,i));buf=buf.slice(i+1)}});
+  badge('Conectado','ok');$('#con').textContent='Desconectar';log('Conectado a '+dev.name);
+ }catch(e){log('No se pudo conectar: '+e.message)}
+}
+async function send(c){
+ if(!rx||!dev.gatt.connected){log('Conecta primero el balancín');return}
+ try{const b=new TextEncoder().encode(c);await(rx.writeValueWithResponse?rx.writeValueWithResponse(b):rx.writeValue(b));log('› '+c)}
+ catch(e){log('Error al enviar: '+e.message)}
+}
+function line(t){
+ t=t.trim();if(!t)return;
+ const re=/([A-Za-z][A-Za-z0-9_]*):\s*([+-]?\d+(?:\.\d+)?)/g;let m,f=false;
+ while((m=re.exec(t))){f=true;vals[m[1]]=parseFloat(m[2])}
+ if(f){const k='A'in vals?'A':'ang'in vals?'ang':Object.keys(vals)[0];data.push(vals[k]);if(data.length>N)data.shift();draw();cards();return}
+ log(t);
+ if(t==='ARMADO'||t==='CONTINUA')badge('Armado','ok');
+ else if(t==='DESARMADO')badge('Desarmado');
+ else if(t==='PAUSA')badge('Pausa','wn');
+ else if(t.startsWith('FALLA'))badge(t,'bad');
+ else if(t==='TELEMETRIA ON')setTel(true);else if(t==='TELEMETRIA OFF')setTel(false);
+}
+function cards(){$('#vals').innerHTML=Object.entries(vals).map(([k,v])=>`<div class="v"><span>${NAMES[k]||k}</span><b>${v.toFixed(2)}</b></div>`).join('')}
+function draw(){
+ const r=devicePixelRatio||1,w=cv.clientWidth,h=cv.clientHeight;cv.width=w*r;cv.height=h*r;cx.setTransform(r,0,0,r,0,0);
+ const css=getComputedStyle(document.documentElement),ln=css.getPropertyValue('--ln'),tr=css.getPropertyValue('--tr'),mu=css.getPropertyValue('--mut');
+ const y=a=>h/2-Math.max(-SC,Math.min(SC,a))*(h/2-6)/SC;
+ cx.font='11px system-ui';cx.fillStyle=mu;cx.lineWidth=1;
+ for(const a of[-30,-15,0,15,30]){cx.strokeStyle=ln;cx.setLineDash(a?[2,4]:[6,4]);cx.beginPath();cx.moveTo(0,y(a));cx.lineTo(w,y(a));cx.stroke();cx.fillText(a+'°',4,y(a)-3)}
+ cx.setLineDash([]);if(data.length<2)return;
+ cx.strokeStyle=tr;cx.lineWidth=2.2;cx.lineJoin='round';cx.beginPath();
+ data.forEach((a,i)=>{const x=(i+N-data.length)*w/(N-1);i?cx.lineTo(x,y(a)):cx.moveTo(x,y(a))});cx.stroke();
+}
+$('#con').onclick=connect;$('#tel').onclick=()=>send('T');
+document.querySelectorAll('[data-c]').forEach(b=>b.onclick=()=>send(b.dataset.c));
+addEventListener('resize',draw);draw();
+if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
+$('#note').textContent=navigator.bluetooth?'Para telemetría, pulsa el botón y la ESP32 enviará ángulo y error; cualquier dato extra con formato CLAVE:valor aparece abajo de la gráfica.':'Este navegador no admite Bluetooth web: abre este enlace en Chrome para Android.';
+</script></body></html>
